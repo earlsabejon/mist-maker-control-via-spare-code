@@ -1,3 +1,13 @@
+
+
+
+
+
+
+
+
+
+
 <!DOCTYPE html>
 <html>
 <head>
@@ -15,7 +25,9 @@ body {
     padding: 30px;
 }
 
-h1 { color: #0077b6; }
+h1 {
+    color: #0077b6;
+}
 
 button {
     padding: 15px 25px;
@@ -41,7 +53,6 @@ input {
     font-size: 16px;
     width: 80%;
     max-width: 300px;
-    box-sizing: border-box;
 }
 
 #status {
@@ -56,8 +67,9 @@ input {
     margin: 20px 0;
 }
 
-#result { font-size: 16px; }
-
+#result {
+    font-size: 16px;
+}
 </style>
 </head>
 
@@ -65,25 +77,13 @@ input {
 
 <h1>🌫️ Voice Mist Maker</h1>
 
-<p>Website PIN:</p>
-<input
-    id="webPin"
-    type="password"
-    placeholder="Enter your WEB_PIN"
-    autocomplete="off"
->
+<p>ESP32 IP Address:</p>
+<input id="ip" value="10.250.164.200">
 
 <br><br>
 
 <p>Duration (seconds):</p>
-<input
-    id="duration"
-    type="number"
-    value="60"
-    min="0"
->
-
-<p><small>Enter 0 for continuous operation.</small></p>
+<input id="duration" type="number" value="60" min="1">
 
 <h2>Remaining Time</h2>
 <div id="timer">00:00</div>
@@ -91,11 +91,11 @@ input {
 
 <br>
 
-<button class="on" onclick="sendCommand('ON', Number(durationInput.value))">
+<button class="on" onclick="sendCommand('on', null, true)">
 Turn ON
 </button>
 
-<button class="off" onclick="sendCommand('OFF', 0)">
+<button class="off" onclick="sendCommand('off')">
 Turn OFF
 </button>
 
@@ -104,30 +104,29 @@ Turn OFF
 
 <script>
 
-// ===================================
-// CLOUDFLARE CONNECTION
-// ===================================
-
-const WORKER_URL =
-"https://mist-maker-api.earlsabejon.workers.dev/command";
-
-const webPinInput = document.getElementById("webPin");
+const SpeechRecognition =
+    window.SpeechRecognition ||
+    window.webkitSpeechRecognition;
 
 const status = document.getElementById("status");
 const result = document.getElementById("result");
+const ipInput = document.getElementById("ip");
 const durationInput = document.getElementById("duration");
-
 const timerDisplay = document.getElementById("timer");
 const timerStatus = document.getElementById("timerStatus");
 
+let recognition;
+let keepListening = true;
+let isListening = false;
 
-// ===================================
-// TIMER
-// ===================================
+let lastCommandTime = 0;
+let lastDetectedCommand = "";
 
 let countdownInterval = null;
 let remainingSeconds = 0;
 
+
+// DISPLAY TIMER
 function displayTime(seconds) {
 
     const minutes = Math.floor(seconds / 60);
@@ -138,10 +137,11 @@ function displayTime(seconds) {
         String(secs).padStart(2, "0");
 }
 
+
+// STOP COUNTDOWN
 function stopCountdown() {
 
     clearInterval(countdownInterval);
-
     countdownInterval = null;
     remainingSeconds = 0;
 
@@ -149,20 +149,11 @@ function stopCountdown() {
     timerStatus.innerText = "Mist maker is OFF";
 }
 
+
+// START COUNTDOWN
 function startCountdown(seconds) {
 
     clearInterval(countdownInterval);
-
-    if (seconds === 0) {
-
-        remainingSeconds = 0;
-        timerDisplay.innerText = "ON";
-
-        timerStatus.innerText =
-            "Mist maker is running continuously";
-
-        return;
-    }
 
     remainingSeconds = seconds;
 
@@ -175,12 +166,7 @@ function startCountdown(seconds) {
 
         if (remainingSeconds <= 0) {
 
-            clearInterval(countdownInterval);
-            countdownInterval = null;
-
-            remainingSeconds = 0;
-
-            displayTime(0);
+            stopCountdown();
             timerStatus.innerText = "Duration complete";
 
             return;
@@ -192,96 +178,87 @@ function startCountdown(seconds) {
 }
 
 
-// ===================================
-// SEND COMMAND TO CLOUDFLARE
-// ===================================
+// SEND COMMAND TO ESP32
+function sendCommand(command, spokenDuration = null, useInputDuration = false) {
 
-async function sendCommand(command, durationSeconds = 0) {
+    const ESP32_IP = "http://" + ipInput.value.trim();
 
-    const pin = webPinInput.value.trim();
+    let url = ESP32_IP + "/" + command;
+    let duration = null;
 
-    if (!pin) {
+    if (command === "on") {
 
-        status.innerText = "Please enter your website PIN.";
-        webPinInput.focus();
-
-        return;
-    }
-
-    if (
-        !Number.isInteger(durationSeconds) ||
-        durationSeconds < 0 ||
-        durationSeconds > 86400
-    ) {
-
-        status.innerText = "Invalid duration!";
-        return;
-    }
-
-    status.innerText =
-        "Sending " + command + " through Cloudflare...";
-
-    try {
-
-        const response = await fetch(WORKER_URL, {
-
-            method: "POST",
-
-            headers: {
-                "Content-Type": "application/json",
-                "Authorization": "Bearer " + pin
-            },
-
-            body: JSON.stringify({
-
-                command: command,
-
-                durationSeconds: durationSeconds
-
-            })
-
-        });
-
-        const data = await response.json();
-
-        if (!response.ok) {
-
-            throw new Error(
-                data.error || "Cloudflare request failed"
-            );
+        if (spokenDuration !== null) {
+            duration = spokenDuration;
+        }
+        else if (useInputDuration) {
+            duration = Number(durationInput.value);
         }
 
-        if (command === "ON") {
+        if (duration !== null && (!duration || duration <= 0)) {
+            status.innerText = "Enter a valid duration!";
+            return;
+        }
 
-            startCountdown(durationSeconds);
+        if (duration !== null) {
+
+            url += "?duration=" + encodeURIComponent(duration);
+            startCountdown(duration);
 
         } else {
 
-            stopCountdown();
+            clearInterval(countdownInterval);
+            countdownInterval = null;
 
+            timerDisplay.innerText = "ON";
+            timerStatus.innerText =
+                "Mist maker is running continuously";
+        }
+    }
+
+    if (command === "off") {
+        stopCountdown();
+    }
+
+    status.innerText = "Sending " + command + "...";
+
+    const controller = new AbortController();
+
+    const timeout = setTimeout(function() {
+        controller.abort();
+    }, 5000);
+
+    fetch(url, {
+        signal: controller.signal
+    })
+    .then(response => {
+
+        clearTimeout(timeout);
+
+        if (!response.ok) {
+            throw new Error("HTTP error");
         }
 
         status.innerText =
-            command + " command successfully sent to Cloudflare!";
+            command.toUpperCase() + " command sent!";
 
-        console.log("Cloudflare response:", data);
+    })
+    .catch(error => {
 
-    } catch (error) {
+        clearTimeout(timeout);
 
-        status.innerText =
-            "Connection error: " + error.message;
+        if (error.name === "AbortError") {
+            status.innerText = "ESP32 response timed out!";
+        } else {
+            status.innerText = "Connection failed!";
+        }
 
-        console.error(error);
-    }
+        console.log(error);
+    });
 }
 
 
-// ===================================
-// VOICE COMMAND PROCESSING
-// ===================================
-
-let lastCommandTime = 0;
-
+// PROCESS VOICE COMMAND
 function processCommand(command) {
 
     command = command.toLowerCase().trim();
@@ -291,52 +268,53 @@ function processCommand(command) {
     let detectedCommand = null;
 
     // DETECT OFF
-
     if (
         /\b(turn|switch)\s+off\b/.test(command) ||
         /\bmist\s+off\b/.test(command) ||
         /\b(stop|shut off)\b/.test(command)
     ) {
 
-        detectedCommand = "OFF";
+        detectedCommand = "off";
     }
 
     // DETECT ON
-
     else if (
         /\b(turn|switch)\s+on\b/.test(command) ||
         /\bmist\s+on\b/.test(command) ||
         /\b(start|activate)\b/.test(command)
     ) {
 
-        detectedCommand = "ON";
+        detectedCommand = "on";
     }
 
     if (!detectedCommand) return;
 
-    // PREVENT REPEATED RECOGNITION
+    // PREVENT DUPLICATE COMMANDS
+    if (detectedCommand === lastDetectedCommand) return;
 
-    if (now - lastCommandTime < 2500) return;
+    // COMMAND COOLDOWN
+    if (now - lastCommandTime < 500) return;
 
+    lastDetectedCommand = detectedCommand;
     lastCommandTime = now;
 
-    if (detectedCommand === "OFF") {
+    // OFF COMMAND
+    if (detectedCommand === "off") {
 
-        sendCommand("OFF", 0);
+        sendCommand("off");
         return;
     }
 
     // DETECT SPOKEN DURATION
-
     const match = command.match(
         /\b(\d+)\s*(seconds?|minutes?|hours?)\b/
     );
 
-    let spokenDuration = 0;
+    let spokenDuration = null;
 
     if (match) {
 
-        const amount = parseInt(match[1], 10);
+        const amount = parseInt(match[1]);
         const unit = match[2];
 
         spokenDuration = amount;
@@ -350,28 +328,22 @@ function processCommand(command) {
         }
     }
 
-    // PLAIN ON COMMAND = CONTINUOUS
+    // ON COMMAND
+    if (spokenDuration !== null) {
 
-    sendCommand("ON", spokenDuration);
+        sendCommand("on", spokenDuration);
+
+    } else {
+
+        sendCommand("on");
+    }
 }
 
 
-// ===================================
 // SPEECH RECOGNITION
-// ===================================
-
-const SpeechRecognition =
-    window.SpeechRecognition ||
-    window.webkitSpeechRecognition;
-
-let recognition;
-let keepListening = true;
-let isListening = false;
-
 if (!SpeechRecognition) {
 
-    status.innerText =
-        "Speech recognition unavailable in this browser.";
+    status.innerText = "Speech recognition unavailable.";
 
 } else {
 
@@ -379,33 +351,27 @@ if (!SpeechRecognition) {
 
     recognition.lang = "en-US";
     recognition.continuous = true;
-    recognition.interimResults = false;
+    recognition.interimResults = true;
 
     recognition.onstart = function() {
 
         isListening = true;
-
-        status.innerText =
-            "Listening continuously...";
+        status.innerText = "Listening continuously...";
     };
 
     recognition.onresult = function(event) {
 
-        for (
-            let i = event.resultIndex;
-            i < event.results.length;
-            i++
-        ) {
-
-            if (!event.results[i].isFinal) continue;
+        for (let i = event.resultIndex;
+             i < event.results.length;
+             i++) {
 
             const transcript =
                 event.results[i][0].transcript
                 .toLowerCase()
                 .trim();
 
-            result.innerText =
-                "You said: " + transcript;
+            result.innerText = "You said: " +
+                transcript.split(/\s+/).slice(-5).join(" ");
 
             processCommand(transcript);
         }
@@ -416,17 +382,11 @@ if (!SpeechRecognition) {
         console.log("Speech error:", event.error);
 
         if (event.error === "not-allowed") {
-
-            status.innerText =
-                "Microphone permission denied.";
-
-            keepListening = false;
+            status.innerText = "Microphone permission denied.";
         }
 
         if (event.error === "network") {
-
-            status.innerText =
-                "Speech recognition network error.";
+            status.innerText = "Speech recognition network error.";
         }
     };
 
@@ -447,49 +407,35 @@ if (!SpeechRecognition) {
                     }
                 }
 
-            }, 1000);
+            }, 500);
         }
     };
 }
 
 
-// ===================================
-// START LISTENING
-// ===================================
-
+// AUTOMATIC START
 function startAutomatically() {
 
     if (recognition && !isListening) {
 
         try {
-
             recognition.start();
-
         } catch (error) {
-
             console.log(error);
-
         }
     }
 }
 
 window.addEventListener("load", function() {
-
     startAutomatically();
-
 });
 
 
-// ===================================
 // SERVICE WORKER
-// ===================================
-
 if ("serviceWorker" in navigator) {
 
     navigator.serviceWorker.register("./service-worker.js")
-
         .then(() => console.log("App ready"))
-
         .catch(error =>
             console.error("Service Worker error:", error)
         );
