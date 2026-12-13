@@ -1,0 +1,501 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Voice Mist Maker</title>
+
+<link rel="manifest" href="manifest.json">
+
+<style>
+body {
+    font-family: Arial, sans-serif;
+    text-align: center;
+    background: #eaf6ff;
+    padding: 30px;
+}
+
+h1 { color: #0077b6; }
+
+button {
+    padding: 15px 25px;
+    margin: 10px;
+    border: none;
+    border-radius: 12px;
+    font-size: 18px;
+    cursor: pointer;
+}
+
+.on {
+    background: #2ecc71;
+    color: white;
+}
+
+.off {
+    background: #e74c3c;
+    color: white;
+}
+
+input {
+    padding: 12px;
+    font-size: 16px;
+    width: 80%;
+    max-width: 300px;
+    box-sizing: border-box;
+}
+
+#status {
+    font-weight: bold;
+    color: #0077b6;
+}
+
+#timer {
+    font-size: 55px;
+    font-weight: bold;
+    color: #0077b6;
+    margin: 20px 0;
+}
+
+#result { font-size: 16px; }
+
+</style>
+</head>
+
+<body>
+
+<h1>🌫️ Voice Mist Maker</h1>
+
+<p>Website PIN:</p>
+<input
+    id="webPin"
+    type="password"
+    placeholder="Enter your WEB_PIN"
+    autocomplete="off"
+>
+
+<br><br>
+
+<p>Duration (seconds):</p>
+<input
+    id="duration"
+    type="number"
+    value="60"
+    min="0"
+>
+
+<p><small>Enter 0 for continuous operation.</small></p>
+
+<h2>Remaining Time</h2>
+<div id="timer">00:00</div>
+<p id="timerStatus">Mist maker is OFF</p>
+
+<br>
+
+<button class="on" onclick="sendCommand('ON', Number(durationInput.value))">
+Turn ON
+</button>
+
+<button class="off" onclick="sendCommand('OFF', 0)">
+Turn OFF
+</button>
+
+<p id="status">Starting voice recognition...</p>
+<p id="result">You said: Nothing yet</p>
+
+<script>
+
+// ===================================
+// CLOUDFLARE CONNECTION
+// ===================================
+
+const WORKER_URL =
+"https://mist-maker-api.earlsabejon.workers.dev/command";
+
+const webPinInput = document.getElementById("webPin");
+
+const status = document.getElementById("status");
+const result = document.getElementById("result");
+const durationInput = document.getElementById("duration");
+
+const timerDisplay = document.getElementById("timer");
+const timerStatus = document.getElementById("timerStatus");
+
+
+// ===================================
+// TIMER
+// ===================================
+
+let countdownInterval = null;
+let remainingSeconds = 0;
+
+function displayTime(seconds) {
+
+    const minutes = Math.floor(seconds / 60);
+    const secs = seconds % 60;
+
+    timerDisplay.innerText =
+        String(minutes).padStart(2, "0") + ":" +
+        String(secs).padStart(2, "0");
+}
+
+function stopCountdown() {
+
+    clearInterval(countdownInterval);
+
+    countdownInterval = null;
+    remainingSeconds = 0;
+
+    displayTime(0);
+    timerStatus.innerText = "Mist maker is OFF";
+}
+
+function startCountdown(seconds) {
+
+    clearInterval(countdownInterval);
+
+    if (seconds === 0) {
+
+        remainingSeconds = 0;
+        timerDisplay.innerText = "ON";
+
+        timerStatus.innerText =
+            "Mist maker is running continuously";
+
+        return;
+    }
+
+    remainingSeconds = seconds;
+
+    displayTime(remainingSeconds);
+    timerStatus.innerText = "Mist maker is ON";
+
+    countdownInterval = setInterval(function() {
+
+        remainingSeconds--;
+
+        if (remainingSeconds <= 0) {
+
+            clearInterval(countdownInterval);
+            countdownInterval = null;
+
+            remainingSeconds = 0;
+
+            displayTime(0);
+            timerStatus.innerText = "Duration complete";
+
+            return;
+        }
+
+        displayTime(remainingSeconds);
+
+    }, 1000);
+}
+
+
+// ===================================
+// SEND COMMAND TO CLOUDFLARE
+// ===================================
+
+async function sendCommand(command, durationSeconds = 0) {
+
+    const pin = webPinInput.value.trim();
+
+    if (!pin) {
+
+        status.innerText = "Please enter your website PIN.";
+        webPinInput.focus();
+
+        return;
+    }
+
+    if (
+        !Number.isInteger(durationSeconds) ||
+        durationSeconds < 0 ||
+        durationSeconds > 86400
+    ) {
+
+        status.innerText = "Invalid duration!";
+        return;
+    }
+
+    status.innerText =
+        "Sending " + command + " through Cloudflare...";
+
+    try {
+
+        const response = await fetch(WORKER_URL, {
+
+            method: "POST",
+
+            headers: {
+                "Content-Type": "application/json",
+                "Authorization": "Bearer " + pin
+            },
+
+            body: JSON.stringify({
+
+                command: command,
+
+                durationSeconds: durationSeconds
+
+            })
+
+        });
+
+        const data = await response.json();
+
+        if (!response.ok) {
+
+            throw new Error(
+                data.error || "Cloudflare request failed"
+            );
+        }
+
+        if (command === "ON") {
+
+            startCountdown(durationSeconds);
+
+        } else {
+
+            stopCountdown();
+
+        }
+
+        status.innerText =
+            command + " command successfully sent to Cloudflare!";
+
+        console.log("Cloudflare response:", data);
+
+    } catch (error) {
+
+        status.innerText =
+            "Connection error: " + error.message;
+
+        console.error(error);
+    }
+}
+
+
+// ===================================
+// VOICE COMMAND PROCESSING
+// ===================================
+
+let lastCommandTime = 0;
+
+function processCommand(command) {
+
+    command = command.toLowerCase().trim();
+
+    const now = Date.now();
+
+    let detectedCommand = null;
+
+    // DETECT OFF
+
+    if (
+        /\b(turn|switch)\s+off\b/.test(command) ||
+        /\bmist\s+off\b/.test(command) ||
+        /\b(stop|shut off)\b/.test(command)
+    ) {
+
+        detectedCommand = "OFF";
+    }
+
+    // DETECT ON
+
+    else if (
+        /\b(turn|switch)\s+on\b/.test(command) ||
+        /\bmist\s+on\b/.test(command) ||
+        /\b(start|activate)\b/.test(command)
+    ) {
+
+        detectedCommand = "ON";
+    }
+
+    if (!detectedCommand) return;
+
+    // PREVENT REPEATED RECOGNITION
+
+    if (now - lastCommandTime < 2500) return;
+
+    lastCommandTime = now;
+
+    if (detectedCommand === "OFF") {
+
+        sendCommand("OFF", 0);
+        return;
+    }
+
+    // DETECT SPOKEN DURATION
+
+    const match = command.match(
+        /\b(\d+)\s*(seconds?|minutes?|hours?)\b/
+    );
+
+    let spokenDuration = 0;
+
+    if (match) {
+
+        const amount = parseInt(match[1], 10);
+        const unit = match[2];
+
+        spokenDuration = amount;
+
+        if (unit.startsWith("minute")) {
+            spokenDuration *= 60;
+        }
+
+        if (unit.startsWith("hour")) {
+            spokenDuration *= 3600;
+        }
+    }
+
+    // PLAIN ON COMMAND = CONTINUOUS
+
+    sendCommand("ON", spokenDuration);
+}
+
+
+// ===================================
+// SPEECH RECOGNITION
+// ===================================
+
+const SpeechRecognition =
+    window.SpeechRecognition ||
+    window.webkitSpeechRecognition;
+
+let recognition;
+let keepListening = true;
+let isListening = false;
+
+if (!SpeechRecognition) {
+
+    status.innerText =
+        "Speech recognition unavailable in this browser.";
+
+} else {
+
+    recognition = new SpeechRecognition();
+
+    recognition.lang = "en-US";
+    recognition.continuous = true;
+    recognition.interimResults = false;
+
+    recognition.onstart = function() {
+
+        isListening = true;
+
+        status.innerText =
+            "Listening continuously...";
+    };
+
+    recognition.onresult = function(event) {
+
+        for (
+            let i = event.resultIndex;
+            i < event.results.length;
+            i++
+        ) {
+
+            if (!event.results[i].isFinal) continue;
+
+            const transcript =
+                event.results[i][0].transcript
+                .toLowerCase()
+                .trim();
+
+            result.innerText =
+                "You said: " + transcript;
+
+            processCommand(transcript);
+        }
+    };
+
+    recognition.onerror = function(event) {
+
+        console.log("Speech error:", event.error);
+
+        if (event.error === "not-allowed") {
+
+            status.innerText =
+                "Microphone permission denied.";
+
+            keepListening = false;
+        }
+
+        if (event.error === "network") {
+
+            status.innerText =
+                "Speech recognition network error.";
+        }
+    };
+
+    recognition.onend = function() {
+
+        isListening = false;
+
+        if (keepListening) {
+
+            setTimeout(function() {
+
+                if (keepListening && !isListening) {
+
+                    try {
+                        recognition.start();
+                    } catch (error) {
+                        console.log(error);
+                    }
+                }
+
+            }, 1000);
+        }
+    };
+}
+
+
+// ===================================
+// START LISTENING
+// ===================================
+
+function startAutomatically() {
+
+    if (recognition && !isListening) {
+
+        try {
+
+            recognition.start();
+
+        } catch (error) {
+
+            console.log(error);
+
+        }
+    }
+}
+
+window.addEventListener("load", function() {
+
+    startAutomatically();
+
+});
+
+
+// ===================================
+// SERVICE WORKER
+// ===================================
+
+if ("serviceWorker" in navigator) {
+
+    navigator.serviceWorker.register("./service-worker.js")
+
+        .then(() => console.log("App ready"))
+
+        .catch(error =>
+            console.error("Service Worker error:", error)
+        );
+}
+
+</script>
+
+</body>
+</html>
